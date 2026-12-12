@@ -97,18 +97,38 @@ local function resolve_diagnostic_path(filename, cwd)
     )
 end
 
-local function compact_message(lines)
-    local parts = {}
+local function compact_message(message)
+    local lines = type(message) == "table"
+        and message
+        or vim.split(message, "\n", {
+            plain = true,
+            trimempty = true,
+        })
+
+    local properties = {}
+    local cause = ""
 
     for _, line in ipairs(lines) do
         local text = vim.trim(line)
 
         if text ~= "" then
-            table.insert(parts, text)
+            local property = text:match(
+                "^Types of property '([^']+)' are incompatible%.$"
+            )
+
+            if property then
+                properties[#properties + 1] = property
+            end
+
+            cause = text
         end
     end
 
-    return table.concat(parts, " ")
+    if #properties > 0 then
+        return table.concat(properties, ".") .. ": " .. cause
+    end
+
+    return cause
 end
 
 local function parse_tsc_output(output, cwd)
@@ -162,19 +182,10 @@ local function parse_tsc_output(output, cwd)
                 type = type_map[severity] or "E",
                 message_lines = { message },
             }
-        elseif current then
-            local trimmed = vim.trim(line)
-
-            if
-                trimmed ~= ""
-                and not trimmed:match("^Found %d+ error")
-                and not trimmed:match("^Errors%s+Files")
-            then
-                table.insert(
-                    current.message_lines,
-                    trimmed
-                )
-            end
+        elseif current and line:match("^%s+%S") then
+            table.insert(current.message_lines, vim.trim(line))
+        else
+            finish_current()
         end
     end
 
@@ -248,10 +259,15 @@ function M.current_buffer()
         return
     end
 
-    local diagnostics = vim.diagnostic.get(bufnr)
-    local items = vim.diagnostic.toqflist(
-        diagnostics
+    local diagnostics = vim.deepcopy(
+        vim.diagnostic.get(bufnr)
     )
+
+    for _, diagnostic in ipairs(diagnostics) do
+        diagnostic.message = compact_message(diagnostic.message)
+    end
+
+    local items = vim.diagnostic.toqflist(diagnostics)
 
     open_quickfix(
         "Diagnostics: "
@@ -307,13 +323,8 @@ function M.typescript_path(path)
         },
         function(result)
             vim.schedule(function()
-                local output = table.concat({
-                    result.stdout or "",
-                    result.stderr or "",
-                }, "\n")
-
                 local items = parse_tsc_output(
-                    output,
+                    result.stdout or "",
                     repo_root
                 )
 
